@@ -116,9 +116,33 @@ public class DeletionServiceImpl implements DeletionService {
         int total = 0;
         int deleted;
         do {
-            total += deleted = cmd.delete(rjCode, before, fetchSize);
+            total += deleted = deleteWithRetry(cmd, rjCode, before, fetchSize);
         } while (deleted == fetchSize);
         return total;
+    }
+
+    private int deleteWithRetry(DeletionServiceEJB.DeleteRejectedInstancesOrRejectionNotes cmd,
+            Code rjCode, Date before, int fetchSize) {
+        ArchiveDeviceExtension arcDev = device.getDeviceExtension(ArchiveDeviceExtension.class);
+        int retries = arcDev.getStoreUpdateDBMaxRetries();
+        for (;;) {
+            try {
+                return cmd.delete(rjCode, before, fetchSize);
+            } catch (EJBException e) {
+                if (retries-- > 0) {
+                    LOG.info("Failure on deleting rejected instances of type {} caused by {} - retry",
+                            rjCode, DicomServiceException.initialCauseOf(e));
+                } else {
+                    LOG.warn("Failure on deleting rejected instances of type {}:\n", rjCode, e);
+                    throw e;
+                }
+            }
+            try {
+                Thread.sleep(arcDev.storeUpdateDBRetryDelay());
+            } catch (InterruptedException e) {
+                LOG.info("Failed to delay retry of deleting rejected instances from database:\n", e);
+            }
+        }
     }
 
     @Override
