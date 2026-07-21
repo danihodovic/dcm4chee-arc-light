@@ -40,9 +40,11 @@
 
 package org.dcm4chee.arc.delete.impl;
 
+import jakarta.ejb.EJBException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.dcm4che3.data.Code;
+import org.dcm4che3.net.service.DicomServiceException;
 import org.dcm4chee.arc.Scheduler;
 import org.dcm4chee.arc.conf.ArchiveDeviceExtension;
 import org.dcm4chee.arc.conf.Duration;
@@ -100,11 +102,35 @@ public class DeleteRejectedInstancesScheduler extends Scheduler {
         do {
             if (getPollingInterval() == null)
                 return;
-            deleted = cmd.delete(rjCode, before, fetchSize);
+            deleted = deleteWithRetry(cmd, rjCode, before, fetchSize);
         } while (deleted == fetchSize);
 
         if (deleted > 0)
             LOG.info("Deleted {} instances of type {} permanently.", deleted, rjCode);
+    }
+
+    private int deleteWithRetry(DeletionServiceEJB.DeleteRejectedInstancesOrRejectionNotes cmd,
+            Code rjCode, Date before, int fetchSize) {
+        ArchiveDeviceExtension arcDev = device.getDeviceExtension(ArchiveDeviceExtension.class);
+        int retries = arcDev.getStoreUpdateDBMaxRetries();
+        for (;;) {
+            try {
+                return cmd.delete(rjCode, before, fetchSize);
+            } catch (EJBException e) {
+                if (retries-- > 0) {
+                    LOG.info("Failure on deleting rejected instances of type {} caused by {} - retry",
+                            rjCode, DicomServiceException.initialCauseOf(e));
+                } else {
+                    LOG.warn("Failure on deleting rejected instances of type {}:\n", rjCode, e);
+                    throw e;
+                }
+            }
+            try {
+                Thread.sleep(arcDev.storeUpdateDBRetryDelay());
+            } catch (InterruptedException e) {
+                LOG.info("Failed to delay retry of deleting rejected instances from database:\n", e);
+            }
+        }
     }
 
 }
